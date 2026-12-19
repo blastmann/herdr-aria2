@@ -1,0 +1,8 @@
+{
+  "aria2Config": "~/.config/aria2/aria2.conf",
+  "port": 6800,
+  "allowWrites": false,
+  "allowTrash": false,
+  "rpcDirectory": "/downloads",
+  "downloadRoot": null
+}

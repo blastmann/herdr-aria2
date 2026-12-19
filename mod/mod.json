@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "size": 560,
+  "focusable": true,
+  "palette": [
+    {
+      "title": "aria2 · Violet Pulse",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "herdr-aria2" },
+      "words": "aria2 download monitor"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+# Private runtime data and local development output
+.env*
+*.local.*
+herdr-aria2.json
+host.json
+aria2.conf
+*.torrent
+*.aria2
+*.log
+*.png
+*.zip
+*.pem
+*.key
+backup/
+transport/
+__pycache__/
+*.pyc
+.ruff_cache/
+.vscode/
+.idea/
+.DS_Store
+mod/*.d.ts
+mod/jsconfig.json

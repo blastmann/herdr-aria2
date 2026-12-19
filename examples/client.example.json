@@ -1,0 +1,6 @@
+{
+  "machine": "downloads",
+  "readOnly": true,
+  "sshAlias": "downloads",
+  "localPython": "python3"
+}
