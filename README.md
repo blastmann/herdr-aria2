@@ -1,12 +1,14 @@
 # herdr-aria2 · Violet Pulse
 
-A keyboard-driven aria2 dashboard for Herdr App. Monitor a remote queue, paste links and manage downloads beside your terminal. The RPC token stays on the aria2 host.
+**简体中文** · [English](README.en.md)
 
-Herdr App 原生分屏下载面板。紫色柱状图显示最近五分钟的速率，橙色显示上传，分段进度条显示任务进度。窗口可见时每两秒刷新一次，底部显示一次状态查询的 RPC 耗时。
+Violet Pulse 是 Herdr App 的原生 aria2 下载面板。你可以在终端旁查看远程队列、批量添加链接并管理下载，RPC 密钥保留在 aria2 主机上。
+
+紫色柱状图显示最近五分钟的速率，橙色显示上传，分段进度条显示任务进度。窗口可见时每两秒刷新一次，底部显示一次状态查询的 RPC 耗时。
 
 ## 运行截图
 
-| 下载面板 · Downloads | 回收站 · Recycle bin |
+| 下载面板 | 回收站 |
 | --- | --- |
 | [![下载速率、任务分类和分段进度条](docs/dashboard.png)](docs/dashboard.png) | [![回收站条目、容量、恢复和永久删除操作](docs/bin.png)](docs/bin.png) |
 
@@ -40,7 +42,7 @@ herdr-app do pane.split --direction right --mod herdr-aria2
 ## 接入现有 aria2
 
 1. 在 Herdr 中连接运行 aria2 的 Linux 主机。用 `hc ls` 确认机器名。该主机需要 Python 3.10+，运行账户必须能读取 aria2 配置并访问本机 HTTP JSON-RPC 服务。
-2. 在这台主机上，按 [host.example.json](examples/host.example.json) 创建 `~/.config/herdr-aria2/host.json`。将 `aria2Config` 指向已有且包含 `rpc-secret=` 设置的文件，填写实际端口。容器用户请填写宿主机可读的配置路径和映射端口。桥接程序只访问主机的 `127.0.0.1`。无需将 RPC 暴露到公网。
+2. 在这台主机上，按 [host.example.json](examples/host.example.json) 创建 `~/.config/herdr-aria2/host.json`。将 `aria2Config` 指向已有且包含 `rpc-secret=` 设置的文件，将 `port` 设为实际 RPC 端口。容器用户请填写宿主机可读的配置路径和映射端口。桥接程序只访问主机的 `127.0.0.1`。无需将 RPC 暴露到公网。
 3. 在桌面端，按 [client.example.json](examples/client.example.json) 创建 `~/.config/herdr-app/herdr-aria2.json`。如果设置了 `HERDR_APP_HOME`，请放在该目录下。`machine` 填 Herdr 机器名。客户端配置不要写入 RPC 密钥。
 4. 打开面板，检查 **READ ONLY**、任务数量和速率。确认连接的是目标服务后，按需将主机端 `allowWrites` 设为 `true`，客户端 `readOnly` 设为 `false`，两者都满足才会显示 **LIVE** 并允许操作。
 5. 上传种子还需要桌面端 Python 和 OpenSSH。将 `localPython` 设为实际 Python 可执行文件，将 `sshAlias` 设为指向**同一主机和用户**的受信任 SSH 别名。先验证主机密钥与免交互登录。省略该别名可禁用上传。其他操作使用 Herdr 的远程执行通道。
@@ -86,4 +88,4 @@ herdr-app do pane.split --direction right --mod herdr-aria2
 
 在装有 Python 3.10+ 和 `aria2c` 的 Linux 测试环境运行 `python3 test.py`。测试使用临时目录、临时密钥和独立的 aria2 进程，覆盖只读权限、批量添加、重试、磁力链接、种子、暂停恢复、记录清理和回收路径检查。同一环境下运行 `python3 test_bin.py` 可在临时目录验证回收站权限、还原冲突、清空确认、符号链接和到期保护。桌面界面测试用 `python check.py`。组件树检查不能替代实际分屏的像素与键盘测试。
 
-[MIT License](LICENSE)
+[MIT 许可证](LICENSE)
