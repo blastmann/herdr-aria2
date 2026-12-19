@@ -36,3 +36,34 @@ export function demo(now) {
     ]),
   };
 }
+
+export function demoBin() {
+  return {
+    items: [
+      {
+        files: ["Fedora-Workstation-Live.iso"],
+        date: "2026-04-18  14:32",
+        size: 2460000000,
+        count: 1,
+      },
+      {
+        files: ["maps/terrain.tif", "maps/preview.png", "maps/notes.txt"],
+        date: "2026-04-17  09:15",
+        size: 812000000,
+        count: 3,
+      },
+      {
+        files: ["debian-13-netinst.iso"],
+        date: "2026-04-15  18:40",
+        size: 800000000,
+        count: 1,
+      },
+      {
+        files: ["archive.zip"],
+        date: "2026-04-13  12:08",
+        size: 132000000,
+        count: 1,
+      },
+    ],
+  };
+}

@@ -18,8 +18,10 @@ import {
   run,
 } from "herdr";
 import { snapshot, samples, bytes } from "./rpc.js";
-import { demo } from "./demo.js";
+import { demo, demoBin } from "./demo.js";
 
+const entries = (n) => n + (n === 1 ? " entry" : " entries");
+const filesLabel = (n) => n + (n === 1 ? " file" : " files");
 const ink = "#0c0c16",
   fg = "#f2efff",
   dim = "#abb2ca",
@@ -181,11 +183,13 @@ export default class VioletPulse extends View {
         if (cmd === "add" || cmd === "remove") this.open(cmd, c);
         if (cmd === "cancel") this.dismiss(c);
         if (cmd === "focus") this.handle.focus();
+        if (cmd === "bin") this.binOpen(c);
         if (cmd === "refresh") this.refresh(c, true);
         const tab = tabs.findIndex((label) => label.toLowerCase() === cmd);
         if (tab >= 0) this.select(tab, 0, c);
       }
     });
+    cx.timer.every(3600000, (c) => this.autoBin(c));
     cx.timer.every(2000, (c) => {
       if (window()?.visible && !this.demo) this.refresh(c);
     });
@@ -405,6 +409,17 @@ export default class VioletPulse extends View {
     c.notify();
   }
   key(k, c) {
+    if (this.mode === "bin") {
+      if (k === "escape" || k === "b") this.binBack(c);
+      if (k === "r" && !this.confirmBin) this.binRequest(c);
+      c.stop_propagation();
+      return;
+    }
+    if (!this.mode && k === "b") {
+      this.binOpen(c);
+      c.stop_propagation();
+      return;
+    }
     if (k === "escape") {
       if (this.mode || this.note) this.dismiss(c);
       else run("pane.go", { direction: "left" });
@@ -440,6 +455,282 @@ export default class VioletPulse extends View {
     c.stop_propagation();
     c.notify();
   }
+  binRequest(c, action = "bin-list", arg = null) {
+    if (this.demo) {
+      this.binData = demoBin();
+      this.confirmBin = null;
+      this.binNote = "DEMO · Sample files only";
+      c.notify();
+      return;
+    }
+    if (this.binBusy) return;
+    if (!this.ready() || !this.cfg.trash || this.binTarget !== this.binKey()) {
+      this.confirmBin = null;
+      this.binData = null;
+      this.binNote = "Connection changed · reopen the bin";
+      c.notify();
+      return;
+    }
+    const cfg = this.cfg;
+    this.binBusy = true;
+    this.binNote = "Working…";
+    this.confirmBin = null;
+    c.notify();
+    c.spawn(async (ctx) => {
+      try {
+        const n =
+          action === "bin-list"
+            ? 0
+            : await manage(cfg, action, { scope: cfg.trash, value: arg });
+        this.binData = await manage(cfg, "bin-list", { scope: cfg.trash });
+        this.binNote =
+          action === "bin-list"
+            ? ""
+            : action === "bin-restore"
+              ? "Files restored · task not restarted"
+              : "Deleted " + entries(n);
+      } catch (e) {
+        this.binData = null;
+        this.binNote = e.message?.startsWith("Action: ")
+          ? e.message.slice(8)
+          : "Check connection and refresh";
+      } finally {
+        this.binBusy = false;
+        ctx.notify();
+      }
+    });
+  }
+  binKey() {
+    return JSON.stringify(["trash-week", this.cfg?.machine, this.cfg?.trash]);
+  }
+  binOpen(c) {
+    if (this.mode || this.binBusy) return;
+    if (!this.demo && (!this.ready() || !this.cfg.trash)) {
+      this.note = "Bin requires writes, allowTrash and downloadRoot";
+      c.notify();
+      return;
+    }
+    this.binTarget = this.binKey();
+    this.mode = "bin";
+    this.binData = null;
+    this.confirmBin = null;
+    this.handle.focus();
+    this.binRequest(c);
+  }
+  binBack(c) {
+    if (this.binBusy) return;
+    if (this.confirmBin) this.confirmBin = null;
+    else this.dismiss(c);
+    c.notify();
+  }
+  askBin(c, op, item) {
+    if (this.binBusy || this.confirmBin || !this.binData) return;
+    this.confirmBin = { op, item };
+    c.notify();
+  }
+  autoBin(c) {
+    if (
+      this.demo ||
+      !this.ready() ||
+      !this.cfg.trash ||
+      this.mode ||
+      this.binBusy ||
+      localStorage.getItem(this.binKey()) !== "on"
+    )
+      return;
+    this.binBusy = true;
+    c.spawn(async (ctx) => {
+      try {
+        const count = await manage(this.cfg, "bin-expire", {
+          scope: this.cfg.trash,
+        });
+        if (count) this.note = "Auto-cleaned " + entries(count);
+      } catch {
+        this.note = "Trash cleanup failed · check [b] Bin";
+      } finally {
+        this.binBusy = false;
+        ctx.notify();
+      }
+    });
+  }
+  binView(root) {
+    const data = this.binData,
+      items = data?.items || [],
+      total = items.reduce((sum, i) => sum + i.size, 0);
+    const auto = localStorage.getItem(this.binKey()) === "on";
+    const top = v_flex()
+      .px(12)
+      .py(12)
+      .gap(9)
+      .flex_shrink_0()
+      .child(
+        row()
+          .child(txt("Recycle bin", violet, 19).font_semibold())
+          .child(btn("back", "Esc · Back", (c) => this.binBack(c))),
+      )
+      .child(
+        row()
+          .child(
+            txt(
+              data ? entries(items.length) + "  /  " + bytes(total) : "—",
+              fg,
+              13,
+            ),
+          )
+          .child(btn("reload", "[r] Refresh", (c) => this.binRequest(c))),
+      );
+    if (data?.skipped)
+      top.child(txt(data.skipped + " unsafe entries excluded", amber, 12));
+    if (this.binNote) top.child(txt(this.binNote, amber, 12));
+    root.child(top);
+    if (this.confirmBin) {
+      const { op, item } = this.confirmBin;
+      const labels = {
+        "bin-delete": "Delete forever",
+        "bin-restore": "Restore files",
+        "bin-empty": "Empty bin",
+        enable: "Enable 7-day cleanup",
+      };
+      const prompt =
+        op === "enable"
+          ? "Permanently delete entries older than 7 days, including existing ones?"
+          : op === "bin-empty"
+            ? "Permanently delete all " +
+              items.length +
+              " listed entries (" +
+              bytes(total) +
+              ")?"
+            : op === "bin-restore"
+              ? "Restore to the original paths? Existing files will not be overwritten."
+              : "Permanently delete " +
+                filesLabel(item.count) +
+                " (" +
+                bytes(item.size) +
+                ")? This cannot be undone.";
+      const panel = v_flex()
+        .bg("#21192e")
+        .px(12)
+        .py(12)
+        .gap(8)
+        .child(txt(prompt, op === "bin-restore" ? fg : amber, 13))
+        .child(
+          row()
+            .child(btn("cancel-bin", "Cancel", (c) => this.binBack(c), dim))
+            .child(
+              btn(
+                "accept-bin",
+                labels[op],
+                (c) => {
+                  if (this.demo) {
+                    this.binBack(c);
+                    return;
+                  }
+                  if (this.binTarget !== this.binKey() || !this.ready()) {
+                    this.binBack(c);
+                    return;
+                  }
+                  if (op === "enable") {
+                    localStorage.setItem(this.binTarget, "on");
+                    this.confirmBin = null;
+                    this.binNote = "Enabled · checked hourly while running";
+                    c.notify();
+                  } else this.binRequest(c, op, item?.version || data.snapshot);
+                },
+                op === "bin-restore" ? violet : red,
+              ),
+            ),
+        );
+      root.child(panel);
+      return root.child(
+        v_flex()
+          .id("review-files")
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .p(12)
+          .gap(5)
+          .children(
+            (item?.files || items.map((i) => i.files[0] || i.key)).map((path) =>
+              txt(path, dim, 12).flex_shrink_0(),
+            ),
+          ),
+      );
+    }
+    root.child(
+      v_flex()
+        .id("bin-items")
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .gap(2)
+        .children(
+          items.map((item, i) =>
+            v_flex()
+              .bg("#191528")
+              .px(12)
+              .py(9)
+              .gap(5)
+              .flex_shrink_0()
+              .child(txt(item.files[0] || "Empty folder", fg, 13).truncate())
+              .child(
+                row()
+                  .child(txt(item.date, dim, 11))
+                  .child(
+                    txt(
+                      filesLabel(item.count) + " · " + bytes(item.size),
+                      dim,
+                      11,
+                    ),
+                  ),
+              )
+              .child(
+                row()
+                  .child(
+                    btn("undo" + i, "Restore…", (c) =>
+                      this.askBin(c, "bin-restore", item),
+                    ),
+                  )
+                  .child(
+                    btn(
+                      "purge" + i,
+                      "Delete…",
+                      (c) => this.askBin(c, "bin-delete", item),
+                      red,
+                    ),
+                  ),
+              ),
+          ),
+        ),
+    );
+    if (data && !items.length)
+      root.child(txt("Recycle bin is empty", dim, 13).p(12));
+    const footer = row()
+      .px(10)
+      .py(8)
+      .bg("#161521")
+      .child(
+        btn(
+          "auto-bin",
+          "Auto · " + (auto ? "7 days" : "Off"),
+          (c) => {
+            if (this.binBusy) return;
+            if (this.demo) return;
+            if (auto) {
+              localStorage.setItem(this.binTarget, "off");
+              this.binNote = "Auto-cleanup disabled";
+              c.notify();
+            } else this.askBin(c, "enable");
+          },
+          auto ? amber : dim,
+        ),
+      );
+    if (items.length)
+      footer.child(
+        btn("empty-bin", "Empty bin…", (c) => this.askBin(c, "bin-empty"), red),
+      );
+    return root.child(footer);
+  }
+
   controls() {
     const box = v_flex().px(14).py(8).gap(7).bg("#191528").flex_shrink_0();
     const cancel = btn("cancel", "Esc · Cancel", (c) => this.dismiss(c), dim);
@@ -489,7 +780,9 @@ export default class VioletPulse extends View {
     if (this.mode === "help")
       return box
         .child(txt("h/l tabs   j/k move   a add   p pause/resume", dim, 12))
-        .child(txt("d remove   c clear Done   t retry   r refresh", dim, 12))
+        .child(
+          txt("b bin · d remove · c clear Done · t retry · r refresh", dim, 12),
+        )
         .child(cancel);
     const mode = this.mode;
     box.child(
@@ -649,6 +942,7 @@ export default class VioletPulse extends View {
       .on_mouse_down("left", () => {
         if (this.mode !== "add") this.handle.focus();
       });
+    if (this.mode === "bin") return this.binView(root);
     const head = v_flex()
       .px(14)
       .py(12)
@@ -662,6 +956,9 @@ export default class VioletPulse extends View {
               .items_center()
               .child(logo())
               .child(txt("aria2", fg, 21).font_semibold()),
+          )
+          .child(
+            btn("bin-top", small ? "Bin" : "[b] Bin", (c) => this.binOpen(c)),
           )
           .child(btn("add-top", "+ Add", (c) => this.key("a", c)))
           .child(

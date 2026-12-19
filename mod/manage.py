@@ -1,6 +1,8 @@
 """Server-side bridge. The RPC token stays on the aria2 host."""
 
 import base64
+import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -8,6 +10,8 @@ import re
 import stat
 import sys
 import time
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -198,10 +202,197 @@ def recycle(task):
     return target.name
 
 
+BIN = re.compile(r"\.herdr-trash-([a-f0-9]{16})-([0-9]{19})")
+DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+WEEK = 7 * 86400
+
+
+@contextmanager
+def folder(parent, name):
+    fd = os.open(name, DIRECTORY, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def signature(value):
+    return (value.st_dev, value.st_ino, value.st_size, value.st_ctime_ns)
+
+
+def walk_bin(fd, device, prefix=()):
+    require(len(prefix) < 64, "Folder too deep")
+    for name in sorted(os.listdir(fd)):
+        path = prefix + (name,)
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        require(st.st_dev == device, "Nested mount")
+        if stat.S_ISDIR(st.st_mode):
+            with folder(fd, name) as child:
+                yield from walk_bin(child, device, path)
+            yield path, True, signature(st)
+        else:
+            require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "Unsafe item")
+            yield path, False, signature(st)
+
+
+def inspect_bin(root, key):
+    match = BIN.fullmatch(key)
+    require(match, "Not a recycle folder")
+    stamp = int(match[2]) / 1e9
+    with folder(root, key) as fd:
+        st = os.fstat(fd)
+        require(st.st_uid == os.geteuid() and not st.st_mode & 0o077, "Not private")
+        require(st.st_dev == os.fstat(root).st_dev, "Unexpected mount")
+        tree = list(walk_bin(fd, st.st_dev))
+    version = hashlib.sha256(repr((key, signature(st), tree)).encode()).hexdigest()
+    files = [("/".join(path), info[2]) for path, is_dir, info in tree if not is_dir]
+    latest = max([stamp, st.st_ctime] + [info[3] / 1e9 for _, _, info in tree])
+    return dict(
+        key=key,
+        version=version,
+        date=datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M"),
+        size=sum(n for _, n in files),
+        count=len(files),
+        files=[p for p, _ in files],
+        eligible=latest <= time.time() - WEEK,
+    ), tree
+
+
+def inventory(root):
+    items, skipped = [], 0
+    for key in os.listdir(root):
+        if not BIN.fullmatch(key):
+            continue
+        try:
+            item, _ = inspect_bin(root, key)
+            items.append(item)
+        except (Refused, OSError):
+            skipped += 1
+    items.sort(key=lambda item: item["key"][-19:], reverse=True)
+    return items, skipped
+
+
+@contextmanager
+def parent_fd(base, path, create=False):
+    fd = os.dup(base)
+    try:
+        for name in path[:-1]:
+            if create:
+                try:
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(name, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def transfer(root, item, tree, restore):
+    key = item["key"]
+    with folder(root, key) as src:
+        if restore:
+            # Link the entire set before unlinking any original. Never replace a destination.
+            linked = []
+            try:
+                for path, is_dir, info in tree:
+                    if is_dir:
+                        continue
+                    require(not path[0].startswith("."), "Invalid restore path")
+                    with parent_fd(src, path) as a, parent_fd(root, path, True) as b:
+                        require(
+                            signature(
+                                os.stat(path[-1], dir_fd=a, follow_symlinks=False)
+                            )
+                            == info,
+                            "File changed",
+                        )
+                        os.link(
+                            path[-1],
+                            path[-1],
+                            src_dir_fd=a,
+                            dst_dir_fd=b,
+                            follow_symlinks=False,
+                        )
+                        linked.append((path, info))
+            except Exception:
+                for path, info in reversed(linked):
+                    with parent_fd(root, path) as b:
+                        if (
+                            signature(
+                                os.stat(path[-1], dir_fd=b, follow_symlinks=False)
+                            )[:2]
+                            == info[:2]
+                        ):
+                            os.unlink(path[-1], dir_fd=b)
+                raise
+        for path, is_dir, info in tree:
+            with parent_fd(src, path) as fd:
+                current = signature(os.stat(path[-1], dir_fd=fd, follow_symlinks=False))
+                require(
+                    current[:2] == info[:2] and (is_dir or restore or current == info),
+                    "File changed",
+                )
+                if is_dir:
+                    os.rmdir(path[-1], dir_fd=fd)
+                else:
+                    os.unlink(path[-1], dir_fd=fd)
+    os.rmdir(key, dir_fd=root)
+
+
+def bin_operation(action, arg):
+    with folder(None, downloads()) as root:
+        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        items, skipped = inventory(root)
+        snapshot = hashlib.sha256(
+            "".join(i["version"] for i in items).encode()
+        ).hexdigest()
+        if action == "bin-list":
+            return dict(items=items, skipped=skipped, snapshot=snapshot)
+        if action == "bin-empty":
+            require(snapshot == arg, "Contents changed - review again")
+            targets = items
+        elif action == "bin-expire":
+            targets = [i for i in items if i["eligible"]]
+        else:
+            require(action in ("bin-restore", "bin-delete"), "Unknown operation")
+            targets = [i for i in items if i["version"] == arg]
+            require(len(targets) == 1, "Item changed - refresh")
+        for old in targets:
+            item, tree = inspect_bin(root, old["key"])
+            require(item["version"] == old["version"], "Item changed - refresh")
+            transfer(root, item, tree, action == "bin-restore")
+        return len(targets)
+
+
+def bin_scope():
+    # Expiry opt-in belongs to a single host account and configured download tree.
+    path = host.get("downloadRoot")
+    if not path or host.get("allowTrash") is not True:
+        return None
+    try:
+        root = downloads()
+        st = root.stat()
+        return hashlib.sha256(
+            repr((str(root), st.st_dev, st.st_ino, os.geteuid())).encode()
+        ).hexdigest()
+    except (OSError, Refused):
+        return None
+
+
 def manage(action, arg):
     if action == "snapshot":
         return snapshot()
     require(host.get("allowWrites") is True, "Writes disabled on host")
+    if action.startswith("bin-"):
+        scope = bin_scope()
+        require(
+            scope and isinstance(arg, dict) and scope == arg.get("scope"),
+            "Bin disabled or directory changed",
+        )
+        return bin_operation(action, arg.get("value"))
     if action in ("pause", "unpause"):
         require(re.fullmatch("[a-f0-9]{16}", arg), "Invalid task")
         return call(action, arg)
@@ -270,7 +461,7 @@ def snapshot():
     return dict(
         ms=ms,
         writable=host.get("allowWrites") is True,
-        trash=bool(host.get("downloadRoot")) and host.get("allowTrash") is True,
+        trash=bin_scope(),
         rows=[stats, active, waiting, history, version],
     )
 

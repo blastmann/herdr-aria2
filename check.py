@@ -4,7 +4,25 @@ import subprocess
 import tempfile
 
 base = pathlib.Path(__file__).resolve().parent
-for name, code, needle in [
+entry = 'this.mode="bin";this.binData={items:[{files:["folder/file.iso"],size:1000,date:"2026-12-15",count:1}]}'
+cases = [
+    ("bin", entry, "Restore"),
+    ("empty", 'this.mode="bin";this.binData={items:[]}', "Recycle bin is empty"),
+]
+for action, label in [
+    ("bin-empty", "Empty bin"),
+    ("bin-restore", "Restore files"),
+    ("bin-delete", "Delete forever"),
+    ("enable", "Enable 7-day cleanup"),
+]:
+    cases.append(
+        (
+            action,
+            entry + ';this.confirmBin={op:"' + action + '",item:this.binData.items[0]}',
+            label,
+        )
+    )
+for name, code, needle in cases + [
     ("trash", 'this.pending=this.list()[0];this.mode="trash"', "Confirm trash"),
     ("remove", 'this.pending=this.list()[0];this.mode="remove"', "Keep files"),
     ("clear", 'this.completed=["id"];this.mode="clear"', "Clear records"),
